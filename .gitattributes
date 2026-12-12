@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Preserve the Windows launcher's CRLF bytes in clones and downloaded ZIPs.
+*.cmd -text

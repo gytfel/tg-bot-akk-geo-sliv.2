@@ -1,0 +1,6 @@
+aiogram==3.34.0
+Telethon==1.46.0
+cryptography==51.0.1
+python-dotenv==1.2.4
+qrcode==8.2
+filelock==4.5.2
