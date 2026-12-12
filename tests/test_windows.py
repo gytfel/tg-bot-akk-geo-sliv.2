@@ -10,7 +10,7 @@ from guard import windows
 @pytest.fixture
 def launcher(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for key in ("BOT_TOKEN", "BOT_USERNAME", "API_ID", "API_HASH", "ADMIN_ID"):
+    for key in ("BOT_TOKEN", "BOT_USERNAME", "API_ID", "API_HASH", "ADMIN_ID", "GUARD_HOME"):
         monkeypatch.delenv(key, raising=False)
     Path(".env.example").write_text("BOT_TOKEN=\nADMIN_ID=0\nBOT_USERNAME=\nAPI_ID=\nAPI_HASH=\n")
     runner = Mock(return_value=Mock(returncode=0))
@@ -88,12 +88,21 @@ def test_windows_entry_point():
 
 @pytest.mark.parametrize("key", ["", "7"])
 def test_quick_launch_starts_only_the_check_command(launcher, monkeypatch, key):
+    Path(".guard").mkdir()
+    Path(".guard/accounts.vault").touch()
     Path(".env").write_text(
         "BOT_TOKEN=example\nADMIN_ID=7\nBOT_USERNAME=bot\nAPI_ID=1\nAPI_HASH=local\n"
     )
     monkeypatch.setattr("builtins.input", Mock(side_effect=[key, "0"]))
     windows.menu()
     launcher.assert_called_once_with([sys.executable, "-m", "guard", "check"])
+
+
+def test_bot_only_install_does_not_need_telegram_api_keys(launcher, monkeypatch):
+    Path(".env").write_text("BOT_TOKEN=example\nADMIN_ID=7\n")
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["", "0"]))
+    windows.menu()
+    launcher.assert_called_once_with([sys.executable, "-m", "guard", "bot"])
 
 
 def test_quick_launch_does_not_run_with_missing_settings(launcher, monkeypatch):

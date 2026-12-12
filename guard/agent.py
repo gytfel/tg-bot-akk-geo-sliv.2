@@ -118,7 +118,7 @@ class Agent:
             return
         text = original.raw_text
         if reply.raw_text == protocol.REFRESH:
-            if text == "/menu":
+            if text in ("/menu", "/sync"):
                 await self.publish()
             return
 

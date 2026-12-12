@@ -13,7 +13,7 @@ from dataclasses import dataclass
 MAX_ACCOUNTS = 40
 REFRESH = (
     "Запрашиваю список. Если он не появился, запустите на своём компьютере "
-    "python -m guard run и нажмите /menu."
+    "python -m guard run и нажмите /sync."
 )
 ACTIONS = {
     "chats": "🧹 Удалить чаты у обоих",

@@ -11,6 +11,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     CallbackQuery,
+    DisabledButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -22,6 +23,8 @@ from aiogram.types import (
 
 from . import protocol
 from .access import Access, Member
+from .profiles import JOIN, LIMITS, Profiles, back
+from .profiles import button as _button
 from .protocol import Account, Panel
 
 CANCEL = "Отмена"
@@ -30,16 +33,6 @@ CHOICE_TTL = 120
 PAGE_SIZE = 6
 TABS = {"pending": "Заявки", "approved": "Допущены", "denied": "Отказано"}
 STALE = "Выбор устарел. Откройте /menu и выберите действие заново."
-LINK = (
-    "Если программа уже запущена на вашем компьютере, остановите её сочетанием Ctrl+C. "
-    "В папке проекта выполните python -m guard link или выберите пункт 2 в start.cmd. "
-    "В терминале выберите вход по номеру или QR. Номер и код вводите только на своём компьютере. "
-    "Сначала подключите аккаунт, с которого пишете боту. "
-    "Для каждого следующего аккаунта повторите команду.\n\n"
-    "Для проверки SOS заранее создайте одноразовый пароль командой python -m guard password. "
-    "Затем запустите проверку командой python -m guard run.\n\n"
-    "Не отправляйте в чат коды входа, пароль Telegram, QR-коды или файлы сессий."
-)
 SCOPE = (
     "В личных чатах с людьми, включая архив, история удаляется у обоих. "
     "Отдельные копии могут остаться. Группы и каналы не очищаются."
@@ -69,8 +62,8 @@ class Session:
     choice: Choice | None = None
 
 
-def _button(text: str, data: str) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, callback_data=data)
+def _later(text: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, disabled=DisabledButton())
 
 
 def _decisions(member: Member) -> list[InlineKeyboardButton]:
@@ -111,6 +104,7 @@ class Menu:
     def __init__(self, bot: Bot, access: Access):
         self.bot = bot
         self.access = access
+        self.profiles = Profiles(bot, access)
         self.sessions: dict[int, Session] = {}
         self.cleanups: set[asyncio.Task] = set()
 
@@ -148,33 +142,92 @@ class Menu:
             session.choice = None
             await self.dismiss(uid, "Выбор отменён.")
 
-    async def home(self, uid: int) -> None:
-        rows = []
+    def summary(self, uid: int) -> str:
         session = self.current(uid)
+        mode = "Привязка профилей"
         if session:
-            panel = session.panel
-            text = (
-                f"{_mode(panel)}\n\nВыберите аккаунт. Рядом с номером показаны "
-                "последние четыре цифры Telegram ID."
-            )
-            for account in panel.accounts:
-                rows.append([_button(_title(account), f"pick:{panel.key}:{account.key}")])
-            sos_label = "🆘 Удалить все мои аккаунты" if panel.live else "🧪 Проверить SOS"
-            if not panel.sos_ready:
-                sos_label = "🔒 Настроить SOS"
-            rows.append([_button(sos_label, f"sos:{panel.key}")])
-        else:
-            text = (
-                "Доступ открыт. Нет актуального списка аккаунтов. "
-                "Запустите на своём компьютере python -m guard run и нажмите /menu. "
-                "При первом запуске подключите свой аккаунт."
-            )
-        rows.append([_button("➕ Как подключить аккаунт", "link")])
-        if uid == self.access.admin_id:
-            rows.append([_button("Управление доступом", "list:pending:0")])
-        await self.bot.send_message(
-            uid, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+            mode = "🔴 Реальное удаление на ПК" if session.panel.live else "🧪 Проверка на ПК"
+        count = len(self.access.bindings(uid))
+        text = (
+            "Состояние — 🔴 автоматический контроль выключен\n"
+            f"Режим — {mode}\n"
+            f"Привязано аккаунтов — <b>{count}</b>"
         )
+        if session:
+            text += f"\nОтдельных сеансов на ПК — {len(session.panel.accounts)}"
+        mine = self.access.binding(uid)
+        if mine and mine.owner_id != uid:
+            text += f"\nЭтот профиль привязан к пульту {mine.owner_id}."
+        return text
+
+    async def home(self, uid: int, mid: int | None = None) -> None:
+        text = (
+            "🛡 <b>Личный пульт Telegram</b>\nДоступ открыт · только для своих аккаунтов\n\n"
+            "• «Привязать» /login — добавить профиль прямо в Telegram.\n"
+            "• «Аккаунты» /accounts — посмотреть список или снять привязку.\n"
+            "• «Статус» /status — проверить состояние пульта.\n\n"
+        )
+        if uid == self.access.admin_id:
+            text += "👑 Вы администратор. Заявки и доступ — /users.\n\n"
+        text += self.summary(uid)
+        text += "\n\n<i>Контроль, геопозиция и PANIC пока недоступны.</i>"
+        rows = [
+            [_later("🟢 Взвести"), _later("🔴 Снять")],
+            [_later("✅ Я в порядке"), _later("📍 Стоп гео")],
+            [_button("➕ Привязать", "link"), _button("📂 Аккаунты", "accounts")],
+            [_button("ℹ️ Статус", "status"), _button("⚙️ Настройки", "settings")],
+            [_later("🚨 PANIC · недоступно")],
+        ]
+        if self.current(uid):
+            rows.append([_button("💻 Сеансы на компьютере", "local")])
+        if uid == self.access.admin_id:
+            rows.append([_button("👑 Управление доступом", "list:pending:0")])
+        await self.profiles.screen(uid, mid, text, rows)
+
+    async def status(self, uid: int, mid: int | None = None) -> None:
+        text = f"ℹ️ <b>Статус</b>\n\n{self.summary(uid)}\n\n{LIMITS}"
+        rows = [[_button("📂 Аккаунты", "accounts"), _button("↻ Обновить", "status")]]
+        if self.current(uid):
+            rows.append([_button("💻 Сеансы на компьютере", "local")])
+        else:
+            text += "\n\nДля привязки в Telegram достаточно запущенного бота."
+        await self.profiles.screen(uid, mid, text, [*rows, back()])
+
+    async def settings(self, uid: int, mid: int | None = None) -> None:
+        text = f"⚙️ <b>Настройки</b>\n\nВаш Telegram ID — <code>{uid}</code>\n"
+        text += "Роль — администратор" if uid == self.access.admin_id else "Роль — пользователь"
+        self.profiles.prune()
+        rows = [[_button("Управление привязками", "accounts")]]
+        for key, item in self.profiles.invites.items():
+            if uid in (item.owner, item.guest):
+                rows.append([_button(f"Отменить приглашение · {item.owner}", f"pair:cancel:{key}")])
+        if uid == self.access.admin_id:
+            rows.append([_button("👑 Управление доступом", "list:pending:0")])
+        text += "\n\nОтвязать профиль можно в разделе «Аккаунты». Код входа и пароль Telegram здесь не нужны."
+        text += (
+            "\n\nЕсли вы отдельно подключали сеансы на ПК, их список можно обновить через /sync."
+        )
+        await self.profiles.screen(uid, mid, text, [*rows, back()])
+
+    async def local_accounts(self, uid: int, mid: int | None = None) -> None:
+        session = self.current(uid)
+        if not session:
+            await self.profiles.screen(
+                uid, mid, "Список с компьютера устарел. Обновить — /sync.", [back()]
+            )
+            return
+        panel = session.panel
+        text = (
+            f"💻 <b>Сеансы на компьютере</b>\n{_mode(panel)}\n\n"
+            "Выберите сеанс. Рядом с номером показаны последние четыре цифры Telegram ID. "
+            "Профили, привязанные только в боте, здесь не отображаются."
+        )
+        rows = [[_button(_title(a), f"pick:{panel.key}:{a.key}")] for a in panel.accounts]
+        sos_label = "🆘 Удалить все мои аккаунты" if panel.live else "🧪 Проверить SOS"
+        if not panel.sos_ready:
+            sos_label = "🔒 Настроить SOS"
+        rows += [[_button(sos_label, f"sos:{panel.key}")], back()]
+        await self.profiles.screen(uid, mid, text, rows)
 
     async def request(self, message: Message) -> None:
         uid = message.chat.id
@@ -204,7 +257,7 @@ class Menu:
             nav.append(_button("Далее →", f"list:{state}:{page + 1}"))
         if nav:
             rows.append(nav)
-        rows.append([_button("Мои аккаунты", "home")])
+        rows.append(back())
         heading = f"{TABS[state]} · {page + 1}" if members else f"{TABS[state]} · пусто"
         await self.bot.send_message(
             self.access.admin_id, heading, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
@@ -225,11 +278,20 @@ class Menu:
                 return
             self.sessions.pop(uid, None)
             approved = state == "approved"
+            if not approved:
+                self.profiles.prune(uid)
             status = "Доступ открыт" if approved else "Доступ закрыт"
             await self.bot.send_message(actor, f"{status} для ID {uid}. Управление — /admin.")
             with suppress(TelegramAPIError):
                 if approved:
-                    await self.home(uid)
+                    self.profiles.prune()
+                    key = next(
+                        (k for k, v in self.profiles.invites.items() if v.guest == uid), None
+                    )
+                    if key:
+                        await self.profiles.join(uid, key)
+                    else:
+                        await self.home(uid)
                 else:
                     await self.dismiss(uid, "Администратор закрыл доступ.")
 
@@ -302,10 +364,17 @@ class Menu:
             return
         await self.bot.answer_callback_query(query.id)
         await self.cancel(uid)
+        mid = message.message_id
         if data == "home":
-            await self.home(uid)
-        elif data == "link":
-            await self.bot.send_message(uid, LINK)
+            await self.home(uid, mid)
+        elif data == "status":
+            await self.status(uid, mid)
+        elif data == "settings":
+            await self.settings(uid, mid)
+        elif data == "local":
+            await self.local_accounts(uid, mid)
+        elif await self.profiles.callback(uid, mid, data):
+            return
         elif data.startswith(("list:", "approved:", "denied:")):
             if uid == self.access.admin_id:
                 await self.moderate(uid, data)
@@ -340,7 +409,7 @@ class Menu:
             return
         await self.cancel(uid)
         self.sessions[uid] = Session(panel, expiry)
-        await self.home(uid)
+        await self.local_accounts(uid)
 
     async def execute(self, message: Message) -> None:
         uid, text = message.chat.id, message.text
@@ -399,7 +468,9 @@ class Menu:
         if control or (not approved and _password_attempt(text)):
             await self.erase(message)
         if text == "/id":
-            await self.bot.send_message(uid, f"Ваш Telegram ID — {uid}.")
+            if session := self.current(uid):
+                session.choice = None
+            await self.dismiss(uid, f"Ваш Telegram ID — {uid}.")
             return
         if not self.access.admin_id:
             if text == "/start":
@@ -409,29 +480,77 @@ class Menu:
                     "в настройках бота и перезапустите его.",
                 )
             return
+        invitation = JOIN.fullmatch(text)
+        if invitation:
+            await self.erase(message)
+            if not _fresh(message):
+                await self.dismiss(
+                    uid, "Старая команда. Скопируйте актуальное приглашение ещё раз."
+                )
+                return
         if not approved:
-            if text == "/start":
+            if text == "/start" or invitation:
                 await self.request(message)
-            elif text in ("/menu", "/admin"):
+                if invitation and self.access.state(uid) == "pending":
+                    self.profiles.reserve(uid, invitation[1])
+            elif text in (
+                "/menu",
+                "/login",
+                "/accounts",
+                "/admin",
+                "/users",
+                "/status",
+                "/settings",
+            ):
                 await self.dismiss(uid, "Нет доступа. Подайте заявку через /start.")
             return
         if control:
             await self.update_panel(message)
-        elif text in ("/start", "/menu", "/admin", "/cancel", CANCEL):
+            return
+        if invitation:
             await self.cancel(uid)
-            if text == "/admin" and uid == self.access.admin_id:
-                await self.members("pending", 0)
-            elif text == "/menu" and not self.current(uid):
+            await self.profiles.join(uid, invitation[1])
+            return
+        if text not in (
+            "/start",
+            "/menu",
+            "/admin",
+            "/users",
+            "/cancel",
+            CANCEL,
+            "/login",
+            "/accounts",
+            "/settings",
+            "/status",
+            "/sync",
+        ):
+            await self.execute(message)
+            return
+        await self.cancel(uid)
+        if text in ("/admin", "/users") and uid == self.access.admin_id:
+            await self.members("pending", 0)
+        elif text == "/login":
+            await self.profiles.link(uid)
+        elif text == "/accounts":
+            await self.profiles.accounts(uid)
+        elif text == "/settings":
+            await self.settings(uid)
+        elif text == "/status":
+            await self.status(uid)
+        elif text == "/sync":
+            if self.current(uid):
+                await self.local_accounts(uid)
+            else:
                 await self.bot.send_message(
                     uid,
                     protocol.REFRESH,
                     reply_parameters=ReplyParameters(message_id=message.message_id),
                     reply_markup=ReplyKeyboardRemove(),
                 )
-            else:
-                await self.home(uid)
         else:
-            await self.execute(message)
+            if text == "/cancel":
+                self.profiles.prune(uid)
+            await self.home(uid)
 
 
 async def serve(token: str, admin_id: int, db_path: Path) -> None:

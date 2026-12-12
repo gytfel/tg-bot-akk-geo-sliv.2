@@ -221,7 +221,7 @@ async def test_heartbeat_offline_and_refresh(menu):
     assert menu.current(OWNER)
     await menu.message(message(OWNER, f"/offline {panel.key}"))
     assert not menu.current(OWNER)
-    await menu.message(message(OWNER, "/menu", number=99))
+    await menu.message(message(OWNER, "/sync", number=99))
     assert sent(menu, OWNER)[-1] == protocol.REFRESH
     assert menu.bot.send_message.call_args.kwargs["reply_parameters"].message_id == 99
 
@@ -297,3 +297,160 @@ async def test_fallback_password_erasure_if_device_offline(menu):
     await asyncio.sleep(0)
     await menu.close()
     menu.bot.delete_message.assert_awaited_with(OWNER, 25)
+
+
+def approve(menu, uid):
+    assert menu.access.request(uid)
+    assert menu.access.decide(ADMIN, uid, 1, "approved")
+
+
+def keyboard(call):
+    return call.kwargs["reply_markup"].inline_keyboard
+
+
+async def invite(menu, owner=ADMIN):
+    await menu.callback(callback(owner, "link"))
+    pick_other = next(
+        b
+        for row in keyboard(menu.bot.edit_message_text.await_args)
+        for b in row
+        if b.callback_data == "invite"
+    )
+    await menu.callback(callback(owner, pick_other.callback_data))
+    screen = menu.bot.edit_message_text.await_args
+    command = keyboard(screen)[0][0].copy_text.text
+    assert command in screen.args[0] and command.startswith("/start link_")
+    return command, command.split("link_")[1]
+
+
+@pytest.mark.parametrize("command", ["/start", "/menu"])
+async def test_telegram_dashboard_with_no_local_agent(menu, command):
+    await menu.message(message(ADMIN, command))
+    call = menu.bot.send_message.await_args
+    assert "Привязано аккаунтов — <b>0" in call.args[1]
+    assert "python" not in call.args[1] and "/login" in call.args[1]
+    rows = keyboard(call)
+    assert [[button.callback_data for button in row] for row in rows[2:4]] == [
+        ["link", "accounts"],
+        ["status", "settings"],
+    ]
+    assert rows[-1][0].callback_data == "list:pending:0"
+    for i in (0, 1, 4):
+        assert all(b.disabled is not None and b.callback_data is None for b in rows[i])
+    approve(menu, OWNER)
+    await menu.message(message(OWNER, command))
+    assert len(keyboard(menu.bot.send_message.await_args)) == 5
+
+
+async def test_self_approval_and_unlink_only_affect_id_registry(menu):
+    approve(menu, OWNER)
+    await menu.message(message(OWNER, "/login"))
+    confirmation = keyboard(menu.bot.send_message.await_args)[0][0].callback_data
+    assert confirmation == f"bind:{OWNER}"
+    await menu.callback(callback(OTHER, confirmation))
+    await menu.callback(callback(ADMIN, confirmation))
+    assert not menu.access.binding(OWNER)
+    await menu.callback(callback(OWNER, confirmation))
+    assert menu.access.binding(OWNER).owner_id == OWNER
+    assert not menu.current(OWNER)
+    await menu.message(message(OWNER, "/status"))
+    assert "Привязано аккаунтов — <b>1" in sent(menu, OWNER)[-1]
+    await menu.message(message(OWNER, "/accounts"))
+    profile = keyboard(menu.bot.send_message.await_args)[0][0].callback_data
+    await menu.callback(callback(OWNER, profile))
+    remove = keyboard(menu.bot.edit_message_text.await_args)[0][0].callback_data
+    await menu.callback(callback(ADMIN, remove))
+    assert menu.access.binding(OWNER)
+    await menu.callback(callback(OWNER, remove))
+    assert not menu.access.binding(OWNER)
+    assert not menu.current(OWNER)
+
+
+async def test_add_another_profile_from_unapproved_until_dual_consent(menu):
+    command, key = await invite(menu)
+    await menu.message(message(OTHER, command))
+    assert menu.access.state(OTHER) == "pending"
+    menu.bot.delete_message.assert_awaited_with(OTHER, 11)
+    await menu.callback(callback(OTHER, f"pair:accept:{key}"))
+    assert not menu.profiles.active(key).accepted
+    await menu.callback(callback(ADMIN, f"approved:{OTHER}:1"))
+    consent = keyboard(menu.bot.send_message.await_args)[0][0].callback_data
+    assert consent == f"pair:accept:{key}"
+    await menu.callback(callback(ADMIN, f"pair:finish:{key}"))
+    assert not menu.access.binding(OTHER)
+    await menu.callback(callback(OTHER, consent))
+    finish = keyboard(menu.bot.send_message.await_args)[0][0].callback_data
+    assert finish == f"pair:finish:{key}"
+    assert not menu.access.binding(OTHER)
+    await menu.callback(callback(OTHER, finish))
+    assert not menu.access.binding(OTHER)
+    await menu.callback(callback(ADMIN, finish))
+    assert menu.access.binding(OTHER).owner_id == ADMIN
+    assert not menu.current(ADMIN) and not menu.current(OTHER)
+    assert not menu.profiles.active(key)
+    await menu.message(message(OTHER, "/accounts"))
+    link_id = menu.access.binding(OTHER).id
+    await menu.callback(callback(OTHER, f"unlink:{link_id}"))
+    await menu.callback(callback(ADMIN, finish))
+    assert not menu.access.binding(OTHER)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "expired", "new", "revoke", "owner_cancel", "settings"])
+async def test_unfinished_link_can_be_cancelled_or_expire(menu, stop):
+    approve(menu, OTHER)
+    command, key = await invite(menu)
+    await menu.message(message(OTHER, command))
+    await menu.callback(callback(OTHER, f"pair:accept:{key}"))
+    if stop == "cancel":
+        await menu.callback(callback(OTHER, f"pair:cancel:{key}"))
+    if stop == "expired":
+        menu.profiles.invites[key].expires = 0
+    if stop == "new":
+        await invite(menu)
+    if stop == "revoke":
+        await menu.callback(callback(ADMIN, f"denied:{OTHER}:2"))
+        await menu.callback(callback(ADMIN, f"approved:{OTHER}:3"))
+    if stop == "owner_cancel":
+        await menu.message(message(ADMIN, "/cancel"))
+    if stop == "settings":
+        await menu.callback(callback(OTHER, "settings"))
+        cancel = keyboard(menu.bot.edit_message_text.await_args)[1][0].callback_data
+        await menu.callback(callback(OTHER, cancel))
+    await menu.callback(callback(ADMIN, f"pair:finish:{key}"))
+    assert not menu.access.binding(OTHER)
+    assert not menu.profiles.active(key)
+
+
+async def test_third_party_stale_and_forwarded_messages_cannot_join(menu):
+    approve(menu, OWNER)
+    approve(menu, OTHER)
+    command, key = await invite(menu)
+    await menu.message(message(ADMIN, command))
+    await menu.message(message(OWNER, command, age=90))
+    await menu.message(message(OWNER, command, forward_date=datetime.now(UTC)))
+    assert not menu.profiles.active(key).guest
+    await menu.message(message(OTHER, command))
+    await menu.message(message(OWNER, command))
+    await menu.callback(callback(OWNER, f"pair:accept:{key}"))
+    assert menu.profiles.active(key).guest == OTHER
+    assert not menu.profiles.active(key).accepted
+    await menu.callback(callback(OTHER, f"pair:accept:{key}"))
+    await menu.callback(callback(OWNER, f"pair:finish:{key}"))
+    assert not menu.access.bindings(ADMIN)
+
+
+async def test_profile_ui_never_enables_local_deletion(menu):
+    panel = await ready(menu)
+    await pick(menu, panel)
+    await menu.message(message(OWNER, "/login"))
+    assert not menu.current(OWNER).choice
+    await menu.callback(callback(OWNER, f"bind:{OWNER}"))
+    await menu.callback(callback(OWNER, "accounts"))
+    assert all(
+        not b.callback_data.startswith(("pick:", "sos:"))
+        for row in keyboard(menu.bot.edit_message_text.await_args)
+        for b in row
+    )
+    await menu.message(message(OWNER, protocol.button("delete", panel.accounts[0])))
+    assert protocol.ack(panel) not in sent(menu, OWNER)
+    assert menu.current(OWNER).panel == panel

@@ -9,14 +9,14 @@ from pathlib import Path
 COMMANDS = {"1": "bot", "2": "link", "3": "run", "4": "password", "5": "list", "7": "check"}
 MENU = """
 Личный пульт для Telegram
-Enter  Быстрый запуск своего бота и проверки без удаления (пункт 7)
 
-1  Запустить бота администратора
-2  Подключить свой аккаунт по номеру или QR
-3  Запустить проверку без удаления
+1  Запустить бота — привязка внутри Telegram через /login
+2  Добавить отдельный сеанс на ПК по номеру или QR
+3  Запустить локальную проверку без удаления
 4  Выпустить пробный пароль SOS (заменит предыдущий)
-5  Показать подключённые аккаунты
+5  Показать сеансы на этом ПК
 6  Открыть настройки .env
+7  Запустить бота и локальную проверку вместе
 0  Выход
 """
 
@@ -78,11 +78,20 @@ def missing_settings(command: str) -> bool:
     return any(not os.environ.get(k, settings.get(k)) for k in required)
 
 
+def default_choice() -> str:
+    from dotenv import dotenv_values
+
+    settings = dotenv_values(".env", interpolate=False, encoding="utf-8-sig")
+    root = Path(os.environ.get("GUARD_HOME", settings.get("GUARD_HOME")) or ".guard").expanduser()
+    return "7" if (root / "accounts.vault").is_file() and not missing_settings("check") else "1"
+
+
 def menu() -> None:
     prepare_config()
     while True:
         print(MENU)
-        choice = input("Номер пункта или Enter: ").strip() or "7"
+        default = default_choice()
+        choice = input(f"Номер пункта или Enter для пункта {default}: ").strip() or default
         if choice == "0":
             return
         if choice == "6":
@@ -115,8 +124,8 @@ def menu() -> None:
                 continue
         if command == "bot":
             print(
-                "Для подключения аккаунта откройте второй терминал в этой папке "
-                "и запустите .\\start.cmd. Для остановки бота нажмите Ctrl+C.",
+                "Откройте своего бота в Telegram и отправьте /start. Для привязки профиля "
+                "нажмите «Привязать» или отправьте /login. Для остановки бота нажмите Ctrl+C.",
                 flush=True,
             )
         result = subprocess.run([sys.executable, "-m", "guard", command])
