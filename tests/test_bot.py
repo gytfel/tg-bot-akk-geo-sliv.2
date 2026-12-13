@@ -454,3 +454,26 @@ async def test_profile_ui_never_enables_local_deletion(menu):
     await menu.message(message(OWNER, protocol.button("delete", panel.accounts[0])))
     assert protocol.ack(panel) not in sent(menu, OWNER)
     assert menu.current(OWNER).panel == panel
+
+
+async def test_server_menu_only_handles_profiles_and_approval(menu):
+    server = Menu(menu.bot, menu.access, profiles_only=True)
+    await server.message(message(OWNER, "/start"))
+    await server.callback(callback(ADMIN, f"approved:{OWNER}:1"))
+    assert server.access.state(OWNER) == "approved"
+    await server.message(message(OWNER, "/login"))
+    await server.callback(callback(OWNER, f"bind:{OWNER}"))
+    assert server.access.binding(OWNER).owner_id == OWNER
+
+    panel = protocol.new_panel([OWNER], live=True, sos_ready=True)
+    await server.message(message(OWNER, protocol.encode_panel(panel)))
+    await server.message(message(OWNER, PASSWORD))
+    assert server.current(OWNER) is None
+    await server.callback(callback(OWNER, f"sos:{panel.key}"))
+    await server.callback(callback(OWNER, "local"))
+    await server.message(message(OWNER, "/sync"))
+    await server.message(message(OWNER, "/settings"))
+    replies = "\n".join(sent(server, OWNER))
+    assert "/sync" not in replies and "python -m guard" not in replies
+    assert protocol.ack(panel) not in replies
+    assert server.current(OWNER) is None

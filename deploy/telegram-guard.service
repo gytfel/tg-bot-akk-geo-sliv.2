@@ -1,0 +1,29 @@
+[Unit]
+Description=Telegram Guard profile menu
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+TimeoutStartSec=60
+DynamicUser=yes
+StateDirectory=telegram-guard
+StateDirectoryMode=0700
+LoadCredential=bot.env:/etc/telegram-guard/bot.env
+WorkingDirectory=/opt/telegram-guard
+ExecStart=/opt/telegram-guard/venv/bin/python -E -s -B -u -m guard.server
+UMask=0077
+Restart=on-failure
+RestartSec=15
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+LimitCORE=0
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

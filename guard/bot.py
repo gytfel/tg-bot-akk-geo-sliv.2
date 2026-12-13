@@ -101,9 +101,10 @@ def _password_attempt(text: str) -> bool:
 
 
 class Menu:
-    def __init__(self, bot: Bot, access: Access):
+    def __init__(self, bot: Bot, access: Access, *, profiles_only: bool = False):
         self.bot = bot
         self.access = access
+        self.profiles_only = profiles_only
         self.profiles = Profiles(bot, access)
         self.sessions: dict[int, Session] = {}
         self.cleanups: set[asyncio.Task] = set()
@@ -144,7 +145,7 @@ class Menu:
 
     def summary(self, uid: int) -> str:
         session = self.current(uid)
-        mode = "Привязка профилей"
+        mode = "Привязка профилей на сервере" if self.profiles_only else "Привязка профилей"
         if session:
             mode = "🔴 Реальное удаление на ПК" if session.panel.live else "🧪 Проверка на ПК"
         count = len(self.access.bindings(uid))
@@ -204,9 +205,8 @@ class Menu:
         if uid == self.access.admin_id:
             rows.append([_button("👑 Управление доступом", "list:pending:0")])
         text += "\n\nОтвязать профиль можно в разделе «Аккаунты». Код входа и пароль Telegram здесь не нужны."
-        text += (
-            "\n\nЕсли вы отдельно подключали сеансы на ПК, их список можно обновить через /sync."
-        )
+        if not self.profiles_only:
+            text += "\n\nЕсли вы отдельно подключали сеансы на ПК, их список можно обновить через /sync."
         await self.profiles.screen(uid, mid, text, [*rows, back()])
 
     async def local_accounts(self, uid: int, mid: int | None = None) -> None:
@@ -371,7 +371,7 @@ class Menu:
             await self.status(uid, mid)
         elif data == "settings":
             await self.settings(uid, mid)
-        elif data == "local":
+        elif data == "local" and not self.profiles_only:
             await self.local_accounts(uid, mid)
         elif await self.profiles.callback(uid, mid, data):
             return
@@ -465,8 +465,11 @@ class Menu:
             return
         control = text.startswith(("/panel ", "/offline "))
         approved = self.access.state(uid) == "approved"
-        if control or (not approved and _password_attempt(text)):
+        secret = _password_attempt(text)
+        if control or ((not approved or self.profiles_only) and secret):
             await self.erase(message)
+        if self.profiles_only and (control or secret):
+            return
         if text == "/id":
             if session := self.current(uid):
                 session.choice = None
@@ -524,7 +527,8 @@ class Menu:
             "/status",
             "/sync",
         ):
-            await self.execute(message)
+            if not self.profiles_only:
+                await self.execute(message)
             return
         await self.cancel(uid)
         if text in ("/admin", "/users") and uid == self.access.admin_id:
@@ -537,7 +541,7 @@ class Menu:
             await self.settings(uid)
         elif text == "/status":
             await self.status(uid)
-        elif text == "/sync":
+        elif text == "/sync" and not self.profiles_only:
             if self.current(uid):
                 await self.local_accounts(uid)
             else:
@@ -553,18 +557,21 @@ class Menu:
             await self.home(uid)
 
 
+async def poll(menu: Menu) -> None:
+    dispatcher = Dispatcher(disable_fsm=True)
+    dispatcher.message.register(menu.message)
+    dispatcher.callback_query.register(menu.callback)
+    # Preserve update order for opt-in, revocation, cancellation and execution.
+    try:
+        await dispatcher.start_polling(menu.bot, handle_as_tasks=False, close_bot_session=False)
+    finally:
+        await menu.close()
+
+
 async def serve(token: str, admin_id: int, db_path: Path) -> None:
     access = Access(db_path, admin_id)
     try:
         async with Bot(token) as bot:
-            menu = Menu(bot, access)
-            dispatcher = Dispatcher(disable_fsm=True)
-            dispatcher.message.register(menu.message)
-            dispatcher.callback_query.register(menu.callback)
-            # Preserve update order for opt-in, revocation, cancellation and execution.
-            try:
-                await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
-            finally:
-                await menu.close()
+            await poll(Menu(bot, access))
     finally:
         access.close()
